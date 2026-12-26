@@ -107,6 +107,7 @@ func TestParseFlagErrors(t *testing.T) {
 		{name: "undefined", args: []string{"--undefined"}, wantErr: "flag provided but not defined: -undefined"},
 		{name: "undefined with a single dash", args: []string{"-undefined", "a", "b"}, wantErr: "flag provided but not defined: -undefined"},
 		{name: "undefined after an argument", args: []string{"a", "-undefined"}, wantErr: "flag provided but not defined: -undefined"},
+		{name: "undefined after a negative number", args: []string{"-5", "--undefined"}, wantErr: "flag provided but not defined: -undefined"},
 		{name: "missing value", args: []string{"--level"}, wantErr: "flag needs an argument: --level"},
 		{name: "missing value with a single dash", args: []string{"-level"}, wantErr: "flag needs an argument: -level"},
 		{name: "group of short flags", args: []string{"-vl=1"}, wantErr: "flag provided but not defined: -vl"},
@@ -300,12 +301,28 @@ func TestParseDigits(t *testing.T) {
 			want:         parsed{map[string]any{"4": true, "6": true}, []string{"a"}},
 		},
 		{
-			// It ends flag parsing, so -4 is an argument too.
-			name: "negative number",
+			name: "negative number before a digit flag",
 			args: []string{"-5", "-4"},
-			want: parsed{args: []string{"-5", "-4"}},
+			want: parsed{map[string]any{"4": true}, []string{"-5"}},
 		},
-		{name: "negative number with short options", shortOptions: true, args: []string{"-5", "-4"}, want: parsed{args: []string{"-5", "-4"}}},
+		{
+			name:         "negative number with short options",
+			shortOptions: true,
+			args:         []string{"-5", "-46"},
+			want:         parsed{map[string]any{"4": true, "6": true}, []string{"-5"}},
+		},
+		{
+			// https://github.com/urfave/cli/issues/2665
+			name: "flags after negative numbers",
+			args: []string{"-5", "3", "--level", "high", "-1.5", "-6"},
+			want: parsed{map[string]any{"6": true, "level": "high"}, []string{"-5", "3", "-1.5"}},
+		},
+		{
+			name: "negative number after another argument",
+			args: []string{"3", "-5", "--level", "high"},
+			want: parsed{map[string]any{"level": "high"}, []string{"3", "-5"}},
+		},
+		{name: "terminator after a negative number", args: []string{"-5", "--", "-4"}, want: parsed{args: []string{"-5", "-4"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -316,6 +333,86 @@ func TestParseDigits(t *testing.T) {
 					&BoolFlag{Name: "4"},
 					&BoolFlag{Name: "6"},
 					&StringFlag{Name: "level", Aliases: []string{"2fa"}},
+				},
+				Action: got.record,
+			}
+			mustRun(t, cmd, tt.args...)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// An argument such as -5 can also be the name of a command or a flag of the
+// default command, which then parses the flags after it.
+func TestParseDigitsWithCommands(t *testing.T) {
+	tests := []struct {
+		name           string
+		defaultCommand string
+		args           []string
+		want           parsed
+	}{
+		{name: "command name", args: []string{"-123", "--level", "high", "a"}, want: parsed{map[string]any{"level": "high"}, []string{"a"}}},
+		{name: "command prefix", args: []string{"-12", "--level", "high", "a"}, want: parsed{map[string]any{"level": "high"}, []string{"a"}}},
+		{name: "command alias prefix", args: []string{"-98", "--level", "high", "a"}, want: parsed{map[string]any{"level": "high"}, []string{"a"}}},
+		{
+			name:           "flag of the default command",
+			defaultCommand: "sub",
+			args:           []string{"-5", "3", "--level", "high"},
+			want:           parsed{map[string]any{"5": true, "level": "high"}, []string{"3"}},
+		},
+		{
+			name:           "flag of the default command after an argument",
+			defaultCommand: "sub",
+			args:           []string{"3", "-5", "--level", "high"},
+			want:           parsed{map[string]any{"5": true, "level": "high"}, []string{"3"}},
+		},
+		{
+			name:           "group of flags of the default command",
+			defaultCommand: "sub",
+			args:           []string{"-56", "--level", "high"},
+			want:           parsed{flags: map[string]any{"5": true, "6": true, "level": "high"}},
+		},
+		{
+			// The same as "7 --level high".
+			name:           "argument of the default command",
+			defaultCommand: "sub",
+			args:           []string{"-7", "--level", "high"},
+			want:           parsed{map[string]any{"root-level": "high"}, []string{"-7"}},
+		},
+		{
+			name:           "argument of the default command before one of its flags",
+			defaultCommand: "sub",
+			args:           []string{"-7", "--name", "x"},
+			want:           parsed{map[string]any{"name": "x"}, []string{"-7"}},
+		},
+		{
+			name:           "unknown default command",
+			defaultCommand: "unknown",
+			args:           []string{"-5", "--level", "high"},
+			want:           parsed{map[string]any{"root-level": "high"}, []string{"-5"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got parsed
+			cmd := &Command{
+				DefaultCommand:      tt.defaultCommand,
+				PrefixMatchCommands: true,
+				// The alias shows which command parsed --level.
+				Flags: []Flag{&StringFlag{Name: "root-level", Aliases: []string{"level"}, Local: true}},
+				Commands: []*Command{
+					{
+						Name:                   "sub",
+						UseShortOptionHandling: true,
+						Flags:                  []Flag{&BoolFlag{Name: "5"}, &BoolFlag{Name: "6"}, &StringFlag{Name: "level"}, &StringFlag{Name: "name"}},
+						Action:                 got.record,
+					},
+					{
+						Name:    "-123",
+						Aliases: []string{"-987"},
+						Flags:   []Flag{&StringFlag{Name: "level"}},
+						Action:  got.record,
+					},
 				},
 				Action: got.record,
 			}

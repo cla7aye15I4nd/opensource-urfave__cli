@@ -100,12 +100,10 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) (*Com
 			// positional argument probably
 			tracef("rearrange-3 (cmd=%[1]q) check %[2]q", cmd.Name, firstArg)
 
-			// Let the selected child parse the flags after its name or
-			// abbreviation. Only the exact first positional argument can
-			// select a command (see run), so a later argument that happens
-			// to be a command name must not stop flag parsing.
-			if len(posArgs) == 0 && (cmd.Command(rargs[0]) != nil ||
-				(len(rargs) > 1 && cmd.matchesCommandPrefix(rargs[0], resolveFirstCommand))) {
+			// Only the exact first positional argument can select a command
+			// (see run), so a later argument that happens to be a command
+			// name must not stop flag parsing.
+			if len(posArgs) == 0 && cmd.selectsCommand(rargs, resolveFirstCommand) {
 				posArgs = append(posArgs, rargs...)
 				return &stringSliceArgs{posArgs}, nil
 			}
@@ -129,11 +127,18 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) (*Com
 			numMinuses++
 			shortOptionHandling = false
 		} else if firstRune, _ := utf8.DecodeRuneInString(firstArg[1:]); !unicode.IsLetter(firstRune) &&
-			!cmd.startsWithAppliedFlag(firstArg[1:], firstRune, shortOptionHandling) {
+			!startsWithFlag(cmd.appliedFlags, firstArg[1:], firstRune, shortOptionHandling) {
 			// this is not a flag, e.g. a negative number
-			tracef("parseFlags not a unicode letter. Stop parsing")
-			posArgs = append(posArgs, rargs...)
-			return &stringSliceArgs{posArgs}, nil
+			tracef("parseFlags not a unicode letter, so not a flag (cmd=%[1]q) %[2]q", cmd.Name, firstArg)
+			// It can be a flag of the default command, or the name of a
+			// command: they parse the rest.
+			if cmd.defaultCommandHasFlag(firstArg[1:], firstRune) ||
+				(len(posArgs) == 0 && cmd.selectsCommand(rargs, resolveFirstCommand)) {
+				posArgs = append(posArgs, rargs...)
+				return &stringSliceArgs{posArgs}, nil
+			}
+			posArgs = append(posArgs, rargs[0])
+			continue
 		}
 
 		tracef("parseFlags (shortOptionHandling=%[1]v)", shortOptionHandling)
@@ -282,6 +287,12 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) (*Com
 	return &stringSliceArgs{posArgs}, nil
 }
 
+// selectsCommand reports whether args starts with the name or abbreviation of a
+// child command, which then parses the flags after it.
+func (cmd *Command) selectsCommand(args []string, resolve func(string) (*Command, error)) bool {
+	return cmd.Command(args[0]) != nil || (len(args) > 1 && cmd.matchesCommandPrefix(args[0], resolve))
+}
+
 func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) (*Command, error)) bool {
 	if !cmd.PrefixMatchCommands || cmd.Root().shellCompletion {
 		return false
@@ -312,13 +323,23 @@ func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) (*Comm
 	return err != nil || (child != nil && hasPrefix(child))
 }
 
-// startsWithAppliedFlag reports whether a single-dash argument, given without
-// its dash, names a flag even though it does not start with a letter, as
+// defaultCommandHasFlag reports whether a single-dash argument, given without
+// its dash, names a flag of the default command. See startsWithFlag.
+func (cmd *Command) defaultCommandHasFlag(arg string, firstRune rune) bool {
+	if cmd.DefaultCommand == "" {
+		return false
+	}
+	dc := cmd.Command(cmd.DefaultCommand)
+	return dc != nil && startsWithFlag(dc.allFlags(), arg, firstRune, dc.useShortOptionHandling())
+}
+
+// startsWithFlag reports whether a single-dash argument, given without its
+// dash, names one of the flags even though it does not start with a letter, as
 // "-4" does when a flag is named "4". With short option handling, a group
 // such as "-46" names a flag when its first flag does.
-func (cmd *Command) startsWithAppliedFlag(arg string, firstRune rune, shortOptionHandling bool) bool {
+func startsWithFlag(flags []Flag, arg string, firstRune rune, shortOptionHandling bool) bool {
 	name, _, _ := strings.Cut(arg, "=")
-	for _, f := range cmd.appliedFlags {
+	for _, f := range flags {
 		names := f.Names()
 		if slices.Contains(names, name) ||
 			(shortOptionHandling && slices.Contains(names, string(firstRune))) {
